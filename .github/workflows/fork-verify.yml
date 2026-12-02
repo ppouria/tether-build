@@ -1,0 +1,65 @@
+# Fork only: runs the exact steps of the proposed ci.yml / release.yml changes on the runner (no Mac here).
+name: fork-verify
+'on':
+  workflow_dispatch: null
+  push:
+    branches:
+    - verify/**
+    - main
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v7
+    - name: XcodeGen
+      run: brew install xcodegen && cd ios && xcodegen generate --quiet
+    - name: iPhone app build (Release, unsigned)
+      working-directory: ios
+      run: 'xcodebuild -project Tether.xcodeproj -scheme Tether -configuration Release -destination ''generic/platform=iOS'' -derivedDataPath build-gen -skipMacroValidation CODE_SIGNING_ALLOWED=NO build
+        -quiet
+
+        '
+    - name: iPhone app build with the newest Xcode (Release, unsigned)
+      working-directory: ios
+      run: "x=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)\nexport DEVELOPER_DIR=\"$x/Contents/Developer\"\nxcodebuild -version\nxcodebuild -project Tether.xcodeproj -scheme\
+        \ Tether -configuration Release -destination 'generic/platform=iOS' \\\n  -derivedDataPath build-newest -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet\nsdk=$(/usr/libexec/PlistBuddy -c\
+        \ 'Print DTPlatformVersion' build-newest/Build/Products/Release-iphoneos/*.app/Info.plist)\n[ \"${sdk%%.*}\" -ge 26 ] || { echo \"Built with the iOS $sdk SDK: iOS 26 and 27 would show the old look\"\
+        ; exit 1; }\n"
+    - name: Newest Xcode
+      run: 'x=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+
+        echo "DEVELOPER_DIR=$x/Contents/Developer" >> "$GITHUB_ENV"
+
+        '
+    - name: iPhone app (Release, unsigned)
+      working-directory: ios
+      run: 'xcodebuild -project Tether.xcodeproj -scheme Tether -configuration Release -destination ''generic/platform=iOS'' -derivedDataPath build-release -skipMacroValidation CODE_SIGNING_ALLOWED=NO build
+        -quiet
+
+        '
+    - name: Package the IPA
+      env:
+        VERSION: 1.3.3-patch-test
+      run: 'app=$(find ios/build-release/Build/Products/Release-iphoneos -maxdepth 1 -name ''*.app'' | head -1)
+
+        /usr/libexec/PlistBuddy -c ''Print CFBundleShortVersionString'' -c ''Print CFBundleVersion'' -c ''Print DTSDKName'' "$app/Info.plist"
+
+        sdk=$(/usr/libexec/PlistBuddy -c ''Print DTPlatformVersion'' "$app/Info.plist")
+
+        [ "${sdk%%.*}" -ge 26 ] || { echo "Built with the iOS $sdk SDK: iOS 26 and 27 would show the old look"; exit 1; }
+
+        mkdir -p work/Payload dist
+
+        cp -R "$app" work/Payload/
+
+        (cd work && zip -qry "../dist/Tether-$VERSION-unsigned.ipa" Payload)
+
+        '
+    - uses: actions/upload-artifact@v7
+      with:
+        name: ios
+        path: dist/
+        if-no-files-found: error
