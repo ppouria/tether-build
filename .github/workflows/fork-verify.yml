@@ -1,0 +1,60 @@
+# Fork only (not part of any pull request): the project's Android job for the A54 app, plus the hygiene scripts.
+name: fork-verify
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: fork-verify
+  cancel-in-progress: true
+env:
+  TETHER_MAVEN_CENTRAL_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Hygiene
+        run: |
+          git diff --check "$(git hash-object -t tree /dev/null)" HEAD -- . ':!ios/TetherCore/Sources/COpus'
+          python3 tools/check-docs-links.py
+          python3 tools/check-translations.py
+          python3 tools/check-features.py
+          python3 tools/check-guardrails.py
+      - name: App unit tests, lint, release build
+        working-directory: android
+        run: ./gradlew --console=plain :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+      - name: Which phone tests ran
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          t = f = s = 0
+          for p in glob.glob('android/app/build/test-results/testDebugUnitTest/*.xml'):
+              r = ET.parse(p).getroot()
+              t += int(r.get('tests')); f += int(r.get('failures')) + int(r.get('errors')); s += int(r.get('skipped'))
+              if 'Phone' in p or 'Dialer' in p or 'EveryScreen' in p:
+                  print(p.split('/')[-1], r.get('tests'), 'tests', r.get('failures'), 'failures', r.get('errors'), 'errors')
+          print('total', t, 'failed', f, 'skipped', s)
+          PY
+      - name: Test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-test-reports
+          path: android/app/build/reports/
+      - name: APK
+        run: mkdir -p dist && cp android/app/build/outputs/apk/release/app-release.apk dist/Tether-A54-phone-app-debug-signed.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: dist/*.apk
+          if-no-files-found: error
